@@ -15,7 +15,7 @@ dependencies = [
 # analyze/group 명령용: pip install -e .[ml]
 # (torch는 CPU 버전이 함께 설치된다. 사진 1만 장 규모는 CPU로 충분하다.)
 [project.optional-dependencies]
-ml = ["open_clip_torch", "numpy"]
+ml = ["open_clip_torch", "numpy", "reverse_geocoder"]
 # delete 명령용: pip install -e .[delete]  (PC에 설치된 Chrome/Edge를 사용하므로 브라우저 다운로드는 필요 없다)
 delete = ["playwright"]
 

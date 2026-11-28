@@ -170,6 +170,27 @@ def cmd_export(args):
     print(f"복사 {r['copied']}개, 이미 있어 건너뜀 {r['skipped']}개 -> {args.dest.resolve()}")
 
 
+def cmd_albums(args):
+    import json
+
+    from . import albums, events
+
+    conn = db.connect(args.db)
+    decisions = args.dir / "decisions.json"
+    excluded = set()
+    if decisions.exists():
+        excluded = {it["item_key"] for it in json.loads(decisions.read_text(encoding="utf-8"))}
+        print(f"삭제 목록의 {len(excluded)}장은 제외하고 계산합니다.")
+    found, total = events.build(conn, excluded, args.min_size, args.gap_hours)
+    covered = sum(e["count"] for e in found)
+    print(f"항목 {total}개 중 {covered}개({covered * 100 // max(total, 1)}%)가 이벤트 {len(found)}개에 속함")
+    for e in found:
+        print(f"  {e['title']:28} {e['start']} ~ {e['end']}  {e['count']}개")
+    out = args.dir / "albums.html"
+    albums.write(out, args.lib, found, total)
+    print(f"앨범 작업 페이지: {out}")
+
+
 def cmd_delete(args):
     from . import delete
 
@@ -219,6 +240,10 @@ def main():
     p.add_argument("dest", type=Path, help="복사할 폴더")
     p.add_argument("--decisions", type=Path, help="제외 목록 파일 (기본: data/<lib>/decisions.json)")
     p.set_defaults(func=cmd_export)
+    p = sub.add_parser("albums", help="사진을 이벤트로 나눠 앨범 이름 초안과 작업 페이지를 만든다")
+    p.add_argument("--min-size", type=int, default=8, help="이벤트로 볼 최소 항목 수")
+    p.add_argument("--gap-hours", type=float, default=6, help="이만큼 촬영이 끊기면 다른 이벤트")
+    p.set_defaults(func=cmd_albums)
     p = sub.add_parser("delete", help="삭제 목록의 사진을 Google Photos 휴지통으로 보낸다 (브라우저 자동화)")
     p.add_argument("--decisions", type=Path, help="삭제 목록 파일 (기본: data/<lib>/decisions.json)")
     p.add_argument("--dry-run", action="store_true", help="사진을 열어 확인만 하고 삭제하지 않는다")
