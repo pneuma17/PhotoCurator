@@ -43,6 +43,17 @@ CREATE TABLE IF NOT EXISTS junk (
     value       REAL NOT NULL           -- 분류 확률 또는 해당 화질 지표 값
 );
 
+-- 라이브러리 설정 (사진 폴더 위치 등)
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+
+-- 다른 라이브러리에 이미 있는 사진 (overlap 명령이 매번 새로 만든다)
+CREATE TABLE IF NOT EXISTS overlap (
+    item_key    TEXT PRIMARY KEY,
+    kind        TEXT NOT NULL,          -- exact (같은 파일) | similar (같은 사진의 다른 화질)
+    sim         REAL NOT NULL,
+    other_url   TEXT
+);
+
 -- 유사 사진 묶음 (group 명령이 매번 새로 만든다)
 CREATE TABLE IF NOT EXISTS similar (
     item_key    TEXT PRIMARY KEY,
