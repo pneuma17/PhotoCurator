@@ -1,4 +1,4 @@
-"""사용법: python -I -m photocurator <extract|index|stats|dupes|analyze|group|junk>"""
+"""사용법: python -I -m photocurator <extract|index|stats|dupes|analyze|group|junk|delete>"""
 import argparse
 import sys
 import zipfile
@@ -119,6 +119,15 @@ def cmd_junk(args):
     _write_review(conn, args)
 
 
+def cmd_delete(args):
+    from . import delete
+
+    decisions = args.decisions or args.db.parent / "decisions.json"
+    if not decisions.exists():
+        sys.exit(f"삭제 목록이 없습니다: {decisions}\n검토 페이지에서 '삭제 목록 내보내기'로 받은 파일을 이 위치에 두세요.")
+    delete.run(decisions, args.db.parent, args.limit, args.dry_run, not args.no_verify_name, args.browser, args.port)
+
+
 def _write_review(conn, args):
     from . import review
 
@@ -151,6 +160,14 @@ def main():
     p.add_argument("--dark", type=float, default=0.05, help="이 밝기 미만이면 후보 (0~1)")
     p.add_argument("--blurry", type=float, default=20, help="이 선명도 미만이면 후보")
     p.set_defaults(func=cmd_junk)
+    p = sub.add_parser("delete", help="삭제 목록의 사진을 Google Photos 휴지통으로 보낸다 (브라우저 자동화)")
+    p.add_argument("--decisions", type=Path, help="삭제 목록 파일 (기본: data/decisions.json)")
+    p.add_argument("--dry-run", action="store_true", help="사진을 열어 확인만 하고 삭제하지 않는다")
+    p.add_argument("--limit", type=int, help="이번 실행에서 처리할 최대 장수")
+    p.add_argument("--no-verify-name", action="store_true", help="파일명 대조를 생략한다")
+    p.add_argument("--browser", help="Chrome/Edge 실행 파일 경로")
+    p.add_argument("--port", type=int, default=9333)
+    p.set_defaults(func=cmd_delete)
     args = parser.parse_args()
     args.func(args)
 
