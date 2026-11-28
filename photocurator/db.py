@@ -25,6 +25,31 @@ CREATE TABLE IF NOT EXISTS files (
 CREATE INDEX IF NOT EXISTS idx_files_sha ON files(sha256);
 CREATE INDEX IF NOT EXISTS idx_files_item ON files(item_key);
 CREATE INDEX IF NOT EXISTS idx_files_taken ON files(taken_ts);
+
+-- 사진 내용 분석 결과 (내용이 같으면 한 번만 계산)
+CREATE TABLE IF NOT EXISTS analysis (
+    sha256      TEXT PRIMARY KEY,
+    emb         BLOB NOT NULL,          -- CLIP 임베딩 (float32, 정규화됨)
+    sharpness   REAL NOT NULL,          -- 라플라시안 분산 (긴 변 1024px 기준)
+    brightness  REAL NOT NULL,          -- 0~1
+    clip_lo     REAL NOT NULL,          -- 거의 검은 픽셀 비율
+    clip_hi     REAL NOT NULL           -- 거의 흰 픽셀 비율
+);
+
+-- 의미 없는 사진 후보 (junk 명령이 매번 새로 만든다)
+CREATE TABLE IF NOT EXISTS junk (
+    sha256      TEXT PRIMARY KEY,
+    reason      TEXT NOT NULL,          -- screenshot | document | accident | dark | blurry
+    value       REAL NOT NULL           -- 분류 확률 또는 해당 화질 지표 값
+);
+
+-- 유사 사진 묶음 (group 명령이 매번 새로 만든다)
+CREATE TABLE IF NOT EXISTS similar (
+    item_key    TEXT PRIMARY KEY,
+    group_id    INTEGER NOT NULL,
+    score       REAL NOT NULL,
+    is_best     INTEGER NOT NULL
+);
 """
 
 

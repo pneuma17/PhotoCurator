@@ -1,4 +1,4 @@
-"""사용법: python -I -m photocurator <extract|index|stats|dupes>"""
+"""사용법: python -I -m photocurator <extract|index|stats|dupes|analyze|group|junk>"""
 import argparse
 import sys
 import zipfile
@@ -92,6 +92,41 @@ def cmd_dupes(args):
             print(f"    {f['path']}\n      {f['url'] or '(URL 없음)'}")
 
 
+def cmd_analyze(args):
+    from . import analyze
+
+    done, device = analyze.analyze(db.connect(args.db), args.root, args.db.parent / "thumbs")
+    print(f"분석 완료: {done}장 (장치: {device})")
+
+
+def cmd_group(args):
+    from . import grouping, review
+
+    conn = db.connect(args.db)
+    total, groups = grouping.build_groups(conn, args.threshold, args.window)
+    in_groups = sum(len(g) for g in groups)
+    print(f"사진 {total}장 중 {in_groups}장이 {len(groups)}개 그룹으로 묶임 -> 삭제 후보 {in_groups - len(groups)}장")
+    _write_review(conn, args)
+
+
+def cmd_junk(args):
+    from . import junk
+
+    conn = db.connect(args.db)
+    junk.classify(conn, args.min_prob, args.dark, args.blurry)
+    for r in conn.execute("SELECT reason, COUNT(*) n FROM junk GROUP BY reason ORDER BY n DESC"):
+        print(f"  {junk.KOREAN[r['reason']]}: {r['n']}장")
+    _write_review(conn, args)
+
+
+def _write_review(conn, args):
+    from . import review
+
+    out = args.db.parent / "review.html"
+    groups, drop, junk_n = review.write(conn, out)
+    print(f"검토 페이지: {out}  (묶음 {groups}개·삭제 추천 {drop}장, 의미 없는 사진 후보 {junk_n}장)")
+
+
 def main():
     sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(prog="photocurator", description="Google Photos Takeout 분석 도구")
@@ -106,6 +141,16 @@ def main():
     p = sub.add_parser("dupes", help="완전 중복(내용이 같은 서로 다른 항목) 목록")
     p.add_argument("--limit", type=int, default=50)
     p.set_defaults(func=cmd_dupes)
+    sub.add_parser("analyze", help="사진 임베딩·화질 지표·썸네일 계산 (GPU 있으면 사용)").set_defaults(func=cmd_analyze)
+    p = sub.add_parser("group", help="유사 사진을 묶고 best 1장을 골라 검토 페이지를 만든다")
+    p.add_argument("--threshold", type=float, default=0.90, help="임베딩 유사도 기준 (높을수록 엄격)")
+    p.add_argument("--window", type=int, default=120, help="같은 묶음으로 볼 최대 촬영 간격(초)")
+    p.set_defaults(func=cmd_group)
+    p = sub.add_parser("junk", help="스크린샷·문서·오촬영 등 의미 없는 사진 후보를 찾아 검토 페이지에 넣는다")
+    p.add_argument("--min-prob", type=float, default=0.8, help="분류 확률 기준")
+    p.add_argument("--dark", type=float, default=0.05, help="이 밝기 미만이면 후보 (0~1)")
+    p.add_argument("--blurry", type=float, default=20, help="이 선명도 미만이면 후보")
+    p.set_defaults(func=cmd_junk)
     args = parser.parse_args()
     args.func(args)
 
