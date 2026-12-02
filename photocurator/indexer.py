@@ -79,11 +79,11 @@ COLUMNS = ["path", "folder", "name", "ext", "kind", "size", "mtime", "sha256", "
            "taken_ts", "taken_src", "lat", "lon", "url", "sidecar", "item_key"]
 
 
-def build_index(conn, root: Path, workers: int = 8):
+def build_index(conn, root: Path, workers: int = 8, include=None):
     """root를 훑어 DB를 갱신한다. 크기와 수정 시각이 같은 파일은 건너뛴다."""
     known = {r["path"]: (r["size"], r["mtime"]) for r in conn.execute("SELECT path, size, mtime FROM files")}
     todo, seen = [], set()
-    for media, sidecar in takeout.scan(root):
+    for media, sidecar in takeout.scan(root, include):
         rel = media.relative_to(root).as_posix()
         seen.add(rel)
         st = media.stat()
@@ -103,5 +103,24 @@ def build_index(conn, root: Path, workers: int = 8):
 
     gone = [(p,) for p in known if p not in seen]
     conn.executemany("DELETE FROM files WHERE path = ?", gone)
+    merged = _merge_album_copies(conn)
     conn.commit()
-    return {"scanned": len(seen), "indexed": done, "skipped": len(seen) - done, "removed": len(gone)}
+    return {"scanned": len(seen), "indexed": done, "skipped": len(seen) - done, "removed": len(gone), "merged": merged}
+
+
+def _merge_album_copies(conn) -> int:
+    """앨범 폴더에만 있는 사본을 연도 폴더(라이브러리)의 같은 파일과 한 항목으로 합친다.
+
+    공유 앨범에 넣은 사진은 Takeout에서 라이브러리 원본과 다른 URL을 가진 사본으로 나온다.
+    따로 두면 라이브러리에 없는 중복으로 집계되고, 사본이 best로 뽑혀 원본이 삭제 후보가 된다.
+    """
+    rows = conn.execute("SELECT id, folder, sha256, url, item_key FROM files ORDER BY id").fetchall()
+    library = [r for r in rows if takeout.is_year_folder(r["folder"])]
+    library_keys = {r["item_key"] for r in library}
+    original = {}
+    for r in library:
+        original.setdefault(r["sha256"], r)
+    changes = [(original[r["sha256"]]["url"], original[r["sha256"]]["item_key"], r["id"]) for r in rows
+               if r["item_key"] not in library_keys and r["sha256"] in original]
+    conn.executemany("UPDATE files SET url = ?, item_key = ? WHERE id = ?", changes)
+    return len(changes)

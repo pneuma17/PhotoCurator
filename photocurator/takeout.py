@@ -11,7 +11,7 @@ SIDECAR_SUFFIX = ".supplemental-metadata"
 EDITED_SUFFIXES = ("-edited", "-수정됨", "-편집됨")
 _COUNTER_KEY = re.compile(r"^(.*)\((\d+)\)$")
 _COUNTER_MEDIA = re.compile(r"^(.*)\((\d+)\)(\.[^.]+)$")
-_YEAR_FOLDER = re.compile(r"^Photos from \d{4}$")
+_YEAR_FOLDER = re.compile(r"^(Photos from \d{4}|\d{4}년의 사진)$")
 
 
 def is_year_folder(folder: str) -> bool:
@@ -87,9 +87,25 @@ def read_sidecar(path: Path):
     return out
 
 
-def scan(root: Path):
-    """root 아래의 모든 미디어 파일을 (미디어 경로, sidecar 경로 또는 None)로 돌려준다."""
-    for dirpath in sorted(p for p in root.rglob("*") if p.is_dir()) + [root]:
+def is_trashed(sidecar: Path) -> bool:
+    try:
+        data = json.loads(sidecar.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(data, dict) and data.get("trashed") is True
+
+
+def scan(root: Path, include=None):
+    """root 아래의 모든 미디어 파일을 (미디어 경로, sidecar 경로 또는 None)로 돌려준다.
+
+    include를 주면 root 바로 아래의 그 이름 폴더들만 훑는다(root에 대상이 아닌 폴더가 섞여 있을 때).
+
+    이미 휴지통에 있는 항목은 뺀다. 넣어 두면 휴지통의 사본이 best로 뽑혀
+    살아 있는 사본이 삭제 후보가 될 수 있다.
+    """
+    tops = [root] if include is None else [root / name for name in include]
+    dirs = sorted(p for top in tops for p in top.rglob("*") if p.is_dir()) + tops
+    for dirpath in dirs:
         files = [p for p in dirpath.iterdir() if p.is_file()]
         media = [p for p in files if p.suffix.lower() in MEDIA_EXT]
         if not media:
@@ -98,5 +114,8 @@ def scan(root: Path):
         found = {p: index.find(p.name) for p in media}
         # 라이브 포토의 동영상 등: sidecar가 없으면 같은 이름의 사진 것을 빌린다
         by_stem = {p.stem: s for p, s in found.items() if s and p.suffix.lower() in PHOTO_EXT}
+        trashed = {s: is_trashed(s) for s in set(found.values()) | set(by_stem.values()) if s}
         for p in media:
-            yield p, found[p] or by_stem.get(p.stem)
+            sidecar = found[p] or by_stem.get(p.stem)
+            if not (sidecar and trashed[sidecar]):
+                yield p, sidecar

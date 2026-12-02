@@ -5,6 +5,7 @@
   그 밖의 이름: PC 폴더의 사진 (처음 index 할 때 --root 로 폴더 지정)
 """
 import argparse
+import json
 import sys
 import zipfile
 from pathlib import Path
@@ -55,9 +56,19 @@ def cmd_index(args):
         sys.exit(f"폴더가 없습니다: {root}")
     conn.execute("INSERT OR REPLACE INTO meta VALUES ('root', ?)", (str(root),))
     conn.commit()
-    print(f"[{args.lib}] {root}")
-    result = indexer.build_index(conn, root)
+    if args.include:
+        missing = [n for n in args.include if not (root / n).is_dir()]
+        if missing:
+            sys.exit(f"폴더가 없습니다: {', '.join(missing)}")
+        conn.execute("INSERT OR REPLACE INTO meta VALUES ('include', ?)", (json.dumps(args.include, ensure_ascii=False),))
+        conn.commit()
+    row = conn.execute("SELECT value FROM meta WHERE key = 'include'").fetchone()
+    include = json.loads(row["value"]) if row else None
+    print(f"[{args.lib}] {root}" + (f" (하위 폴더: {', '.join(include)})" if include else ""))
+    result = indexer.build_index(conn, root, include=include)
     print("스캔 {scanned}개 / 신규·변경 {indexed}개 / 건너뜀 {skipped}개 / 삭제됨 {removed}개".format(**result))
+    if result["merged"]:
+        print(f"앨범에만 있는 사본 {result['merged']}개를 라이브러리 원본과 같은 항목으로 합쳤습니다.")
 
 
 def _gb(n):
@@ -171,8 +182,6 @@ def cmd_export(args):
 
 
 def cmd_albums(args):
-    import json
-
     from . import albums, events
 
     conn = db.connect(args.db)
@@ -189,6 +198,46 @@ def cmd_albums(args):
     out = args.dir / "albums.html"
     albums.write(out, args.lib, found, total)
     print(f"앨범 작업 페이지: {out}")
+
+
+def cmd_videos(args):
+    from . import videos
+
+    conn = db.connect(args.db)
+    root = _root(conn, args)
+    out_dir = args.dir / "vreview"
+    probe_path = args.dir / "probe.json"
+    if not probe_path.exists():
+        sys.exit(f"동영상 측정 결과가 없습니다: {probe_path}")
+    probe = [d for d in json.loads(probe_path.read_text(encoding="utf-8")) if "err" not in d and d.get("dur")]
+    signals = videos.build_signals(probe, root, out_dir)
+    converted = {}
+    manifest = args.dir / "video-archive" / "manifest.jsonl"
+    if manifest.exists():
+        for line in manifest.read_text(encoding="utf-8").splitlines():
+            r = json.loads(line)
+            if r["status"] != "failed":
+                converted[r["path"]] = r
+    other = DATA / args.other / "photos.db"
+    in_other = {r[0] for r in db.connect(other).execute("SELECT sha256 FROM files")} if other.exists() else set()
+    items = videos.assemble(probe, signals, root, converted, in_other)
+    out = videos.write(out_dir, args.lib, items, root, PROJECT)
+    drop = sum(1 for it in items if it["drop_why"])
+    print(f"동영상 {len(items)}개, 이벤트 {items[-1]['event'] + 1}개, 근접 묶음에 속한 것 {sum(1 for it in items if it['cluster_n'] > 1)}개, "
+          f"버림 추천 {drop}개, 올림 후보 {sum(1 for it in items if it['cand'])}개, 변환 완료 {sum(1 for it in items if it['converted'])}개")
+    print(f"검토 페이지: {out}")
+
+
+def cmd_picks(args):
+    from . import picks
+
+    conn = db.connect(args.db)
+    items, auto_drop = picks.build(conn)
+    out = picks.write(args.dir / "picks" / "picks.html", args.lib, items, auto_drop, _root(conn, args), args.budget)
+    cands = sum(1 for it in items if it["r"] >= 0)
+    print(f"사진 {len(items) + len(auto_drop)}장: 자동 버림 {len(auto_drop)}장, 유사 묶음의 대표가 아닌 것 {len(items) - cands}장, "
+          f"올림 후보 {cands}장, 이벤트 {items[-1]['e'] + 1}개")
+    print(f"추천 페이지: {out}")
 
 
 def cmd_delete(args):
@@ -218,7 +267,9 @@ def main():
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("extract", help="takeout 폴더의 zip을 모두 푼다").set_defaults(func=cmd_extract)
-    sub.add_parser("index", help="미디어 파일을 해시하고 메타데이터와 함께 기록한다").set_defaults(func=cmd_index)
+    p = sub.add_parser("index", help="미디어 파일을 해시하고 메타데이터와 함께 기록한다")
+    p.add_argument("--include", nargs="+", metavar="폴더", help="사진 폴더 바로 아래에서 이 폴더들만 훑는다 (한 번 지정하면 기억한다)")
+    p.set_defaults(func=cmd_index)
     sub.add_parser("stats", help="라이브러리 요약").set_defaults(func=cmd_stats)
     p = sub.add_parser("dupes", help="완전 중복(내용이 같은 서로 다른 항목) 목록")
     p.add_argument("--limit", type=int, default=50)
@@ -244,6 +295,12 @@ def main():
     p.add_argument("--min-size", type=int, default=8, help="이벤트로 볼 최소 항목 수")
     p.add_argument("--gap-hours", type=float, default=6, help="이만큼 촬영이 끊기면 다른 이벤트")
     p.set_defaults(func=cmd_albums)
+    p = sub.add_parser("picks", help="올릴 사진을 추천하고 이벤트별 확인 페이지를 쓴다")
+    p.add_argument("--budget", type=float, default=1.0, help="Google에 올릴 사진의 기본 예산 GB (화면에서 바꿀 수 있다)")
+    p.set_defaults(func=cmd_picks)
+    p = sub.add_parser("videos", help="동영상 장면 띠와 추천을 만들고 검토 페이지를 쓴다")
+    p.add_argument("--other", default="google", help="이미 있는지 대조할 라이브러리 (기본: google)")
+    p.set_defaults(func=cmd_videos)
     p = sub.add_parser("delete", help="삭제 목록의 사진을 Google Photos 휴지통으로 보낸다 (브라우저 자동화)")
     p.add_argument("--decisions", type=Path, help="삭제 목록 파일 (기본: data/<lib>/decisions.json)")
     p.add_argument("--dry-run", action="store_true", help="사진을 열어 확인만 하고 삭제하지 않는다")
